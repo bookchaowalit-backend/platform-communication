@@ -114,12 +114,28 @@ expired sending becomes `uncertain`, because the send may already have happened.
 
 `worker --until-empty` drains every due message (at most 500 per run), then exits 0.
 Production runs it as the Railway cron service `communication-worker` every 30 minutes
-(`.railway/railway.ts`), so a queued message waits at most ~30 minutes and the Neon database
-can scale to zero between runs. The default mode (no flag) keeps polling every 0.5 seconds;
+(`.railway/railway.ts`). A due message normally waits up to one cron interval; backlog, retries,
+and scheduler delay can extend delivery time. Neon can scale to zero between runs.
+The default mode (no flag) keeps polling every 0.5 seconds;
 do not run it on the free Neon plan: it keeps compute awake (~182 CU-h/month vs 100).
 With `HEARTBEAT_URL` (https) and `HEARTBEAT_TOKEN` set, each `--until-empty` run posts
-`{"ok", "failed", "handled"}` (counts only) and a failed run posts `ok: false` before exiting
-(`_heartbeat.py`); the uptime monitor alerts when job `communication-worker` is silent for 2 hours.
+`{"ok", "cron_ok", "failed", "handled", "delivery"}`. The top-level `ok` drives the monitor.
+The `cron_ok` field describes whether the run finished. If delivery needs attention, the heartbeat
+reports `ok: false` with `delivery_uncertain` or `delivery_dead` in `failed`. An execution failure
+posts `cron_ok: false` and `failed: ["communication-worker"]`. The uptime monitor also alerts
+when the job is silent for two hours.
+
+The heartbeat carries counts and fixed labels. It counts unresolved `uncertain` rows on every
+run and reports up to 500 new `dead` rows from the worker's workspace. Permanent failures remain
+pending until the monitor replies with `{"recorded":true}` and the worker saves its acknowledgement. A
+retry of the same failure labels belongs to the same alert streak at the monitor. The
+`messages:read` scoped API opens the affected workspace's rows for investigation.
+
+Apply migration `0004` before running the updated worker and API. The existing API readiness
+check compares exact migration history, so coordinate migration and application upgrade in the
+same release window. The migration preserves historical `dead` rows as audit history. New
+permanent failures are recorded for alerting, and existing `uncertain` rows appear on the next
+heartbeat.
 
 Delivery attempts are bounded with exponential delay capped at 3600 seconds.
 A known 429 rejection retries; 4xx permanent rejection becomes dead; redirects,

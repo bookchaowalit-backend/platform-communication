@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from uuid import UUID, uuid4
 
 from psycopg.rows import dict_row
@@ -66,7 +67,8 @@ class OutboxStore:
             c.execute("UPDATE message_outbox SET status='uncertain',lease_token=NULL WHERE status='sending' AND lease_until<=clock_timestamp()")
             # Opt-out is checked before any attempt is counted; an expired presend lease gives its attempt back.
             c.execute(f"UPDATE message_outbox m SET status='suppressed',attempts=attempts-(status='leased')::int,lease_token=NULL,lease_until=NULL WHERE (status='queued' OR (status='leased' AND lease_until<=clock_timestamp())) AND {OPTED_OUT}")
-            c.execute("UPDATE message_outbox SET status='dead',lease_token=NULL WHERE status='leased' AND lease_until<=clock_timestamp() AND attempts>=max_attempts")
+            c.execute("""UPDATE message_outbox SET status='dead',delivery_alert_pending=true,lease_token=NULL
+                WHERE status='leased' AND lease_until<=clock_timestamp() AND attempts>=max_attempts""")
             return c.execute("""WITH candidate AS (SELECT id FROM message_outbox WHERE attempts<max_attempts AND ((status='queued' AND run_at<=clock_timestamp()) OR (status='leased' AND lease_until<=clock_timestamp())) ORDER BY run_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE message_outbox m SET status='leased',attempts=attempts+1,lease_token=%s,lease_until=clock_timestamp()+%s*interval '1 second' FROM candidate WHERE m.id=candidate.id RETURNING m.*""",(uuid4(),lease_seconds)).fetchone()
     def mark_sending(self,workspace,id,token):
         with self.db.transaction(workspace) as c:
@@ -112,7 +114,40 @@ class OutboxStore:
         if outcome not in ['delivered','retry','dead','uncertain']:raise ValueError('Invalid outcome')
         if provider_id is not None and (not isinstance(provider_id,str) or len(provider_id)>256):provider_id=None
         with self.db.transaction(workspace) as c:
-            return bool(c.execute("""UPDATE message_outbox SET status=CASE WHEN %s='retry' THEN CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'queued' END ELSE %s END,run_at=clock_timestamp()+least(3600,power(2,attempts)::int)*interval '1 second',provider_id=%s,lease_token=NULL,lease_until=NULL WHERE id=%s AND lease_token=%s AND status='sending' AND lease_until>clock_timestamp() RETURNING id""",(outcome,outcome,provider_id,id,token)).fetchone())
+            return bool(c.execute(
+                """UPDATE message_outbox SET
+                    status=CASE WHEN %s='retry' THEN
+                        CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'queued' END ELSE %s END,
+                    delivery_alert_pending=(%s='dead' OR (%s='retry' AND attempts>=max_attempts)),
+                    run_at=clock_timestamp()+least(3600,power(2,attempts)::int)*interval '1 second',
+                    provider_id=%s,lease_token=NULL,lease_until=NULL
+                    WHERE id=%s AND lease_token=%s AND status='sending' AND lease_until>clock_timestamp()
+                    RETURNING id""",
+                (outcome,outcome,outcome,outcome,provider_id,id,token),
+            ).fetchone())
+
+    def delivery_alerts(self, workspace: UUID) -> tuple[int, Sequence[UUID]]:
+        """Return unresolved sends and the next bounded batch of permanent failures to report."""
+        with self.db.transaction(workspace) as c:
+            row = c.execute(
+                """SELECT
+                    (SELECT count(*) FROM message_outbox WHERE workspace_id=%s AND status='uncertain'),
+                    ARRAY(SELECT id FROM message_outbox
+                          WHERE workspace_id=%s AND status='dead' AND delivery_alert_pending
+                          ORDER BY created_at,id LIMIT 500)""",
+                (workspace, workspace),
+            ).fetchone()
+            assert row is not None
+            return row[0], row[1]
+
+    def acknowledge_dead_alerts(self, workspace: UUID, reported: Sequence[UUID]) -> None:
+        """Acknowledge exactly the rows included in a recorded heartbeat."""
+        with self.db.transaction(workspace) as c:
+            c.execute(
+                """UPDATE message_outbox SET delivery_alert_pending=false
+                    WHERE workspace_id=%s AND status='dead' AND delivery_alert_pending AND id=ANY(%s)""",
+                (workspace, list(reported)),
+            )
     def redact_terminal(self,workspace,older_than_days=30):
         """Clear body and subject of finished messages older than the window; returns the count.
 
@@ -136,6 +171,7 @@ class OutboxStore:
             history=c.execute('SELECT version,checksum FROM platform_schema_migrations WHERE namespace=%s ORDER BY version',('communication',)).fetchall()
             if history!=[(m.version,m.checksum) for m in MIGRATIONS]:return False
             row=c.execute("SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN (to_regclass('message_outbox'),to_regclass('message_opt_out'))").fetchone()
-            c.execute('SELECT status,lease_token,fingerprint,subject,recipient_hash FROM message_outbox LIMIT 0')
+            c.execute("""SELECT status,lease_token,fingerprint,subject,recipient_hash,delivery_alert_pending
+                FROM message_outbox LIMIT 0""")
             c.execute('SELECT channel,recipient_hash FROM message_opt_out LIMIT 0')
             return bool(row and row[0])
