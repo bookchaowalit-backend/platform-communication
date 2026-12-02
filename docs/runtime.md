@@ -83,6 +83,24 @@ only to a new isolated database and verify synthetic workspace reads before
 cutover. Coordinate backup encryption with the owning operator; no scheduled deletion or
 backup credential access is implemented here (retention clears content, see below).
 
+### Rolling out delivery-alert migration 0004
+
+The API compatibility release accepts the complete history through `0003` and the same history
+with the reviewed checksum for `0004`. The explicit migration command in this release still
+applies through `0003`. The delivery-alert release applies and requires `0004`.
+
+1. Release the compatibility API while the database is on `0003`. Verify `/readyz` and an authorized
+   enqueue and replay using the runtime role in the release environment.
+2. Pause dispatch for the old delivery worker and let any active run finish. Use the migration
+   command from the delivery-alert release with the migration role. Run the change in a window
+   that can absorb table locking while PostgreSQL applies the DDL and builds the index.
+3. Confirm the compatibility API is ready on `0004`. Release the delivery-alert API and worker,
+   confirm readiness and delivery monitoring, then resume dispatch. The new worker records
+   permanent delivery failures for the monitor as it processes rows.
+4. If the new API needs rollback, restore the compatibility API with `0004` still applied.
+   Keep the delivery-alert worker running if healthy. If the worker also needs rollback,
+   pause dispatch and reconcile the outbox before resuming with the previous worker.
+
 ## Outbox API and workers
 
 Grant runtime SELECT, INSERT, UPDATE on `message_outbox`; SELECT on migration

@@ -9,7 +9,7 @@ from psycopg.rows import dict_row
 from .adapters import render_template
 from .errors import InvalidInput
 from .keys import Keys
-from .migrations import MIGRATIONS
+from .migrations import DELIVERY_ALERTS_MIGRATION, MIGRATIONS
 
 
 class Conflict(Exception):pass
@@ -134,7 +134,10 @@ class OutboxStore:
                 AND has_table_privilege(current_user,'public.message_opt_out','INSERT')""").fetchone()[0]
             if not required_permissions:return False
             history=c.execute('SELECT version,checksum FROM platform_schema_migrations WHERE namespace=%s ORDER BY version',('communication',)).fetchall()
-            if history!=[(m.version,m.checksum) for m in MIGRATIONS]:return False
+            baseline = [(m.version, m.checksum) for m in MIGRATIONS]
+            delivery_alerts = (DELIVERY_ALERTS_MIGRATION.version, DELIVERY_ALERTS_MIGRATION.checksum)
+            if history not in (baseline, [*baseline, delivery_alerts]):
+                return False
             row=c.execute("SELECT count(*)=2 AND bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN (to_regclass('message_outbox'),to_regclass('message_opt_out'))").fetchone()
             c.execute('SELECT status,lease_token,fingerprint,subject,recipient_hash FROM message_outbox LIMIT 0')
             c.execute('SELECT channel,recipient_hash FROM message_opt_out LIMIT 0')

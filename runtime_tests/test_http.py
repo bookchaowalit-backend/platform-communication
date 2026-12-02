@@ -7,11 +7,11 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from platform_backend_core import Database, MigrationRunner, TokenVerifier
+from platform_backend_core import Database, Migration, MigrationRunner, TokenVerifier
 from platform_backend_core.testing import temporary_database
 
 from platform_communication.app import create_app
-from platform_communication.migrations import MIGRATIONS
+from platform_communication.migrations import DELIVERY_ALERTS_MIGRATION, MIGRATIONS
 
 
 def auth():
@@ -70,6 +70,49 @@ def test_applied_migration_checksum_required(setup):
     kwargs={'adapters':{'email':Adapter()}}
     with TestClient(create_app(db,verifier,**kwargs)) as c:
         assert c.get('/readyz').status_code==503
+
+
+def test_bridge_readiness_accepts_only_reviewed_delivery_alert_migration(setup):
+    import psycopg
+
+    temp, db, verifier, headers = setup
+    runner = MigrationRunner(temp.admin_dsn, namespace="communication")
+    runner.apply(MIGRATIONS)
+    temp.grant_schema("public")
+    reviewed = DELIVERY_ALERTS_MIGRATION
+
+    class Adapter:
+        configured = True
+
+    request_headers = headers("messages:write", uuid4())
+    payload = {"channel": "telegram", "recipient": "-123", "body": "Synthetic deployment fixture"}
+    with TestClient(create_app(db, verifier, adapters={"telegram": Adapter()})) as client:
+        assert client.get("/readyz").status_code == 200
+        original = client.post("/v1/messages", headers=request_headers, json=payload)
+        assert original.status_code == 202
+
+        runner.apply([*MIGRATIONS, reviewed])
+        assert client.get("/readyz").status_code == 200
+        replay = client.post("/v1/messages", headers=request_headers, json=payload)
+        assert replay.status_code == 202
+        assert replay.json()["id"] == original.json()["id"]
+
+        with psycopg.connect(temp.admin_dsn) as admin:
+            admin.execute(
+                "UPDATE platform_schema_migrations SET checksum='different' "
+                "WHERE namespace='communication' AND version='0004'"
+            )
+        assert client.get("/readyz").status_code == 503
+
+        with psycopg.connect(temp.admin_dsn) as admin:
+            admin.execute(
+                "UPDATE platform_schema_migrations SET checksum=%s "
+                "WHERE namespace='communication' AND version='0004'",
+                (reviewed.checksum,),
+            )
+        assert client.get("/readyz").status_code == 200
+        runner.apply([*MIGRATIONS, reviewed, Migration("0005", "SELECT 1")])
+        assert client.get("/readyz").status_code == 503
 
 
 @pytest.mark.parametrize('kind,target,privilege',[('TABLE', 'message_outbox', 'SELECT'), ('TABLE', 'message_outbox', 'INSERT'), ('TABLE', 'message_outbox', 'UPDATE'), ('TABLE', 'message_opt_out', 'SELECT'), ('TABLE', 'message_opt_out', 'INSERT'), ('SCHEMA', 'public', 'USAGE'), ('TABLE', 'platform_schema_migrations', 'SELECT')])
