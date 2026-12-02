@@ -26,9 +26,10 @@ ALTER TABLE message_outbox ADD COLUMN recipient_hash text NOT NULL;
 CREATE INDEX ON message_opt_out(workspace_id,recipient_hash);
 """))
 
-# This API release can share the database with the delivery-alert release.
-# The explicit migration command still applies only MIGRATIONS in this release.
+# Track new permanent failures until the monitor records them. Historical dead rows are audit data.
+# This is the exact migration checksum reviewed in the compatibility API release.
 DELIVERY_ALERTS_MIGRATION = Migration('0004',"""
 ALTER TABLE message_outbox ADD COLUMN delivery_alert_pending boolean NOT NULL DEFAULT false;
 CREATE INDEX ON message_outbox(workspace_id,created_at,id) WHERE status='dead' AND delivery_alert_pending;
 """)
+MIGRATIONS.append(DELIVERY_ALERTS_MIGRATION)

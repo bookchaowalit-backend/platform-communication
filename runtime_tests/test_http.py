@@ -72,12 +72,12 @@ def test_applied_migration_checksum_required(setup):
         assert c.get('/readyz').status_code==503
 
 
-def test_bridge_readiness_accepts_only_reviewed_delivery_alert_migration(setup):
+def test_delivery_alert_release_requires_complete_reviewed_migration_history(setup):
     import psycopg
 
     temp, db, verifier, headers = setup
     runner = MigrationRunner(temp.admin_dsn, namespace="communication")
-    runner.apply(MIGRATIONS)
+    runner.apply(MIGRATIONS[:-1])
     temp.grant_schema("public")
     reviewed = DELIVERY_ALERTS_MIGRATION
 
@@ -87,12 +87,11 @@ def test_bridge_readiness_accepts_only_reviewed_delivery_alert_migration(setup):
     request_headers = headers("messages:write", uuid4())
     payload = {"channel": "telegram", "recipient": "-123", "body": "Synthetic deployment fixture"}
     with TestClient(create_app(db, verifier, adapters={"telegram": Adapter()})) as client:
+        assert client.get("/readyz").status_code == 503
+        runner.apply(MIGRATIONS)
         assert client.get("/readyz").status_code == 200
         original = client.post("/v1/messages", headers=request_headers, json=payload)
         assert original.status_code == 202
-
-        runner.apply([*MIGRATIONS, reviewed])
-        assert client.get("/readyz").status_code == 200
         replay = client.post("/v1/messages", headers=request_headers, json=payload)
         assert replay.status_code == 202
         assert replay.json()["id"] == original.json()["id"]
@@ -111,7 +110,7 @@ def test_bridge_readiness_accepts_only_reviewed_delivery_alert_migration(setup):
                 (reviewed.checksum,),
             )
         assert client.get("/readyz").status_code == 200
-        runner.apply([*MIGRATIONS, reviewed, Migration("0005", "SELECT 1")])
+        runner.apply([*MIGRATIONS, Migration("zz-readiness-fixture", "SELECT 1")])
         assert client.get("/readyz").status_code == 503
 
 
