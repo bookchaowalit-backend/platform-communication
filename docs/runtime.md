@@ -83,6 +83,24 @@ only to a new isolated database and verify synthetic workspace reads before
 cutover. Coordinate backup encryption with the owning operator; no scheduled deletion or
 backup credential access is implemented here (retention clears content, see below).
 
+### Rolling out delivery-alert migration 0004
+
+The API compatibility release accepts the complete history through `0003` and the same history
+with the reviewed checksum for `0004`. The explicit migration command in this release still
+applies through `0003`. The delivery-alert release applies and requires `0004`.
+
+1. Release the compatibility API while the database is on `0003`. Verify `/readyz` and an authorized
+   enqueue and replay using the runtime role in the release environment.
+2. Pause dispatch for the old delivery worker and let any active run finish. Use the migration
+   command from the delivery-alert release with the migration role. Run the change in a window
+   that can absorb table locking while PostgreSQL applies the DDL and builds the index.
+3. Confirm the compatibility API is ready on `0004`. Release the delivery-alert API and worker,
+   confirm readiness and delivery monitoring, then resume dispatch. The new worker records
+   permanent delivery failures for the monitor as it processes rows.
+4. If the new API needs rollback, restore the compatibility API with `0004` still applied.
+   Keep the delivery-alert worker running if healthy. If the worker also needs rollback,
+   pause dispatch and reconcile the outbox before resuming with the previous worker.
+
 ## Outbox API and workers
 
 Grant runtime SELECT, INSERT, UPDATE on `message_outbox`; SELECT on migration
@@ -114,12 +132,27 @@ expired sending becomes `uncertain`, because the send may already have happened.
 
 `worker --until-empty` drains every due message (at most 500 per run), then exits 0.
 Production runs it as the Railway cron service `communication-worker` every 30 minutes
-(`.railway/railway.ts`), so a queued message waits at most ~30 minutes and the Neon database
-can scale to zero between runs. The default mode (no flag) keeps polling every 0.5 seconds;
+(`.railway/railway.ts`). A due message normally waits up to one cron interval; backlog, retries,
+and scheduler delay can extend delivery time. Neon can scale to zero between runs.
+The default mode (no flag) keeps polling every 0.5 seconds;
 do not run it on the free Neon plan: it keeps compute awake (~182 CU-h/month vs 100).
 With `HEARTBEAT_URL` (https) and `HEARTBEAT_TOKEN` set, each `--until-empty` run posts
-`{"ok", "failed", "handled"}` (counts only) and a failed run posts `ok: false` before exiting
-(`_heartbeat.py`); the uptime monitor alerts when job `communication-worker` is silent for 2 hours.
+`{"ok", "cron_ok", "failed", "handled", "delivery"}`. The top-level `ok` drives the monitor.
+The `cron_ok` field describes whether the run finished. If delivery needs attention, the heartbeat
+reports `ok: false` with `delivery_uncertain` or `delivery_dead` in `failed`. An execution failure
+posts `cron_ok: false` and `failed: ["communication-worker"]`. The uptime monitor also alerts
+when the job is silent for two hours.
+
+The heartbeat carries counts and fixed labels. It counts unresolved `uncertain` rows on every
+run and reports up to 500 new `dead` rows from the worker's workspace. Permanent failures remain
+pending until the monitor replies with `{"recorded":true}` and the worker saves its acknowledgement. A
+retry of the same failure labels belongs to the same alert streak at the monitor. The
+`messages:read` scoped API opens the affected workspace's rows for investigation.
+
+Follow the [staged rollout for migration `0004`](#rolling-out-delivery-alert-migration-0004)
+before running the updated worker and API. The migration preserves historical `dead` rows as audit history. New
+permanent failures are recorded for alerting, and existing `uncertain` rows appear on the next
+heartbeat.
 
 Delivery attempts are bounded with exponential delay capped at 3600 seconds.
 A known 429 rejection retries; 4xx permanent rejection becomes dead; redirects,

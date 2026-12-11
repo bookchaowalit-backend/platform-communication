@@ -9,9 +9,13 @@ from .migrations import MIGRATIONS
 
 
 def _worker(*,until_empty):
+    import logging
     import signal
     from uuid import UUID
 
+    from psycopg import Error
+
+    from . import _heartbeat
     from ._drain import drain, retention_days, scheduled_run
     from .adapters import configured_adapters
     from .store import OutboxStore
@@ -29,7 +33,15 @@ def _worker(*,until_empty):
         running=False
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     try:
-        if until_empty:return scheduled_run(worker,store,workspace,keep_days=keep_days,running=lambda:running)
+        if until_empty:
+            handled = scheduled_run(worker,store,workspace,keep_days=keep_days,running=lambda:running)
+            uncertain, dead = store.delivery_alerts(workspace)
+            if _heartbeat.send(True, handled, uncertain=uncertain, unreported_dead=len(dead)) and dead:
+                try:
+                    store.acknowledge_dead_alerts(workspace, dead)
+                except Error:
+                    logging.getLogger(__name__).warning("Could not acknowledge delivery alerts")
+            return handled
         return drain(worker,workspace,until_empty=False,running=lambda:running)
     finally:database.close()
 
@@ -44,11 +56,10 @@ def main():
             return
         if args.command=='worker':
             from . import _heartbeat
-            try:handled=_worker(until_empty=args.until_empty)
+            try:_worker(until_empty=args.until_empty)
             except BaseException:
                 if args.until_empty:_heartbeat.send(False,0)  # a failed cron run alerts now
                 raise
-            if args.until_empty:_heartbeat.send(True,handled)
             return
         verifier=TokenVerifier(issuer=os.environ['JWT_ISSUER'],audience=os.environ['JWT_AUDIENCE'],public_key=os.environ.get('JWT_PUBLIC_KEY'),jwks_url=os.environ.get('JWT_JWKS_URL'))
         app=create_app(Database(os.environ['DATABASE_URL']),verifier)
