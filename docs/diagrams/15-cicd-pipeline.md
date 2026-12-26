@@ -4,6 +4,7 @@
 flowchart TD
   EV["push (any branch), pull_request, workflow_dispatch"] --> CHK["check.yml: Check"]
   EV --> SR["shared-runtime.yml: Shared runtime"]
+  EVM["push to main, pull_request to main"] --> CI["ci.yml: CI (scripts/check.sh, no upstream parity)"]
   subgraph CHK_JOBS["Check jobs (parallel, no needs)"]
     C1["contract: matrix Python 3.11, 3.12"]
     C2["python: ci-python.yml @87dc5e1c v1.1.1"]
@@ -31,7 +32,7 @@ flowchart TD
   I2 -.-> DEP
 ```
 
-Sources: `.github/workflows/check.yml`, `.github/workflows/shared-runtime.yml`, `bookchaowalit/platform-ci-workflows` `.github/workflows/ci-python.yml` and `security.yml` at `87dc5e1c`, ops record: book-platforms-status (2026-11-03) (deploy recipe)
+Sources: `.github/workflows/check.yml`, `.github/workflows/ci.yml`, `.github/workflows/shared-runtime.yml`, `bookchaowalit/platform-ci-workflows` `.github/workflows/ci-python.yml` and `security.yml` at `87dc5e1c`, ops record: book-platforms-status (2026-11-03) (deploy recipe)
 
 - concurrency: `check-${{ github.ref }}` และ `shared-runtime-${{ github.ref }}` cancel-in-progress
 - runner: GitHub-hosted (`ubuntu-latest` / shared default `ubuntu-24.04`) เพราะเป็น public repo

@@ -20,7 +20,7 @@ Sources: `src/platform_communication/migrations.py`, `src/platform_communication
 
 | Item | Reality |
 |---|---|
-| Backup workflow ใน repo | ไม่มี (`.github/workflows/` มีแค่ `check.yml`, `shared-runtime.yml`) |
+| Backup workflow ใน repo | ไม่มี (`.github/workflows/` มีแค่ `check.yml`, `ci.yml`, `shared-runtime.yml`) |
 | Provider features | repo และ ops record ไม่ระบุ restore window / plan ของ Neon project นี้ |
 | Restore rule | restore ไปยัง database ใหม่เท่านั้น ห้าม downgrade SQL หรือเขียนทับ live DB (`docs/runtime.md`) |
 | Secret dependency | ถ้าเสีย `COMMUNICATION_SECRET` opt-out ทั้งหมดจะไม่ match และ link เก่าใช้ไม่ได้ |

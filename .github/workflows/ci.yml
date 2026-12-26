@@ -1,0 +1,32 @@
+name: CI
+
+# Fail-closed gate on main: the README's local check on a clean checkout, stdlib only.
+# SourceDriftTests skip here by design: check.yml owns the pinned upstream checkout and
+# runs them with REQUIRE_SERVER_PARITY=1.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: scripts/check.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run offline contract check and unit tests
+        run: bash scripts/check.sh
