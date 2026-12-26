@@ -44,7 +44,7 @@ flowchart LR
 | Sentry scrubbing | `test_sentry.py` (12) | `test_sentry_boundary.py` (2, incl. 55-case no-text test) | — |
 | Contract / schema / registry drift | `test_contract_check.py` (21), `test_drift_checks.py` (17) | — | — |
 | Dockerfile + workflow pinning | `test_build_hygiene.py` (7) | CI `image` job builds the image | — |
-| BOO-150 reference policy + server parity | `test_delivery_gate.py` (36; 5 need pinned upstream checkout) | — | — |
+| BOO-150 reference policy + server parity | `test_delivery_gate.py` (38; 5 need pinned upstream checkout) | — | — |
 | Worker CLI loop (`__main__ worker`, SIGTERM) | — | — | **gap: not tested** |
 | `serve` startup from env (`__main__`) | — | — | **gap: not tested** |
 

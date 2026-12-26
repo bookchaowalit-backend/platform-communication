@@ -616,6 +616,10 @@
         "rule": "A queued entry whose recipient_ref has an opt-out for its channel (or '*') is suppressed before any provider call; no attempt is counted."
       },
       {
+        "id": "refusal-recorded",
+        "rule": "Every suppressed send is recorded as a delivery-status event (status suppressed, reason opted_out) that names the entry and channel, never the recipient or address."
+      },
+      {
         "id": "console-exempt",
         "rule": "console is a local observation, not a send, so opt-out never applies to it."
       },
@@ -884,6 +888,23 @@
             "source": "owner.global",
             "event_id": "owner:global-0001"
           }
+        ]
+      }
+    ],
+    "opt_out_list": [
+      {
+        "recipient_ref": "rcpt-0001",
+        "channels": [
+          "*"
+        ]
+      },
+      {
+        "recipient_ref": "rcpt-0006",
+        "channels": [
+          "telegram",
+          "line",
+          "slack",
+          "email"
         ]
       }
     ],
