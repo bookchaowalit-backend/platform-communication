@@ -78,7 +78,9 @@ appears in the fixture.
 
 1. **Opt-out is not implemented anywhere** (current server, client, PR #1). The fixture and the
    reference module define it (suppress before any provider call, no attempt counted, `*` scope,
-   signal dedupe by external event ID, console exempt). The owner accepted it on 2026-10-16, but it
+   signal dedupe by external event ID, console exempt). The tests also show offline that no recipient
+   on the fixture `opt_out_list` is dispatched on any external channel, and that the reference records
+   each refusal as a delivery-status event. The owner accepted it on 2026-10-16, but it
    is `accepted-not-implemented`: no runtime enforces it yet.
 2. **No recipient model.** Today the only external recipient is the owner's Telegram chat from
    environment; there is no `recipient_ref`. Opt-out needs one; the consumer contract proposes an

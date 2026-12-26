@@ -346,6 +346,49 @@ class OptOutTests(unittest.TestCase):
                     self.assertEqual((final["delivery_attempts"], final["delivery_error"]), (0, "opted_out"))
                     self.assertEqual(box.pending(), [])
 
+    def _box_with_opt_out_list(self):
+        box = policy.Outbox()
+        for entry in self.rules["opt_out_list"]:
+            for channel in entry["channels"]:
+                ref = entry["recipient_ref"]
+                self.assertEqual(box.opt_outs.record(policy.OptOut(ref, channel, "owner.global", f"e:{ref}:{channel}")),
+                                 "created")
+        return box
+
+    def _attempt_success(self, box, recipient_ref, provider):
+        """Queue one message and attempt it with the provider's success response."""
+        spec = fixture["providers"][provider]
+        success = next(c["response"] for c in spec["responses"] if c["outcome"] == "delivered")
+        _, row = box.queue({"title": "t", "message": "m", "notification_type": "x", "recipient_ref": recipient_ref,
+                            "address": spec["message"]["address"]})
+        return row["id"], box.attempt(row["id"], provider, success)
+
+    def test_opt_out_list_is_never_dispatched_and_refusal_is_a_status_event(self) -> None:
+        external = [name for name in policy.PROVIDERS if name != "console"]  # console is never a send
+        self.assertTrue(self.rules["opt_out_list"])
+        for entry in self.rules["opt_out_list"]:
+            for provider in external:
+                with self.subTest(recipient=entry["recipient_ref"], provider=provider):
+                    box = self._box_with_opt_out_list()
+                    message_id, outcome = self._attempt_success(box, entry["recipient_ref"], provider)
+                    self.assertEqual(outcome, "suppressed")
+                    self.assertEqual(box.sends, [])
+                    self.assertEqual(box.pending(), [])  # no later retry picks it up
+                    self.assertIsNone(box.rows[message_id]["delivered_at"])
+                    # Exact match: the event carries neither the recipient nor the address.
+                    self.assertEqual(box.status_events, [{"type": "delivery-status", "id": message_id,
+                                                          "channel": provider, "status": "suppressed",
+                                                          "reason": "opted_out"}])
+
+    def test_recipient_not_on_opt_out_list_is_dispatched_without_refusal_event(self) -> None:
+        for provider in (name for name in policy.PROVIDERS if name != "console"):
+            with self.subTest(provider=provider):
+                box = self._box_with_opt_out_list()
+                _, outcome = self._attempt_success(box, "rcpt-not-listed", provider)
+                self.assertEqual(outcome, "delivered")
+                self.assertEqual(len(box.sends), 1)
+                self.assertEqual(box.status_events, [])
+
     def test_provider_block_records_opt_out_and_suppresses_next_send(self) -> None:
         box = policy.Outbox()
         blocked = next(c for c in fixture["providers"]["telegram"]["responses"] if c["case"] == "blocked_by_user")

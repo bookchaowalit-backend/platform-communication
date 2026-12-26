@@ -23,7 +23,8 @@ Rules encoded here:
   is NOT provider idempotency: an SMTP retry after an uncertain DATA timeout
   can deliver twice.
 * opt-out - a delivery to an opted-out recipient/channel is suppressed before
-  any provider call (accepted 2026-10-16, not implemented: the current source has no opt-out store).
+  any provider call and the refusal is recorded as a delivery-status event
+  (accepted 2026-10-16, not implemented: the current source has no opt-out store).
 """
 
 from __future__ import annotations
@@ -278,6 +279,8 @@ class Outbox:
     rows: dict[int, dict[str, Any]] = field(default_factory=dict)
     by_key: dict[str, int] = field(default_factory=dict)
     sends: list[dict[str, Any]] = field(default_factory=list)
+    # Delivery-status events for refused sends only; they never carry the recipient or the address.
+    status_events: list[dict[str, Any]] = field(default_factory=list)
 
     def queue(self, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         reserved = sorted(set(fields) & set(OUTBOX_FIELDS))
@@ -331,6 +334,8 @@ class Outbox:
             return "skipped_exhausted"
         if self.opt_outs.blocks(row.get("recipient_ref"), provider, row.get("address")):
             row.update(suppressed=True, delivery_error="opted_out")  # no attempt counted, no provider call
+            self.status_events.append({"type": "delivery-status", "id": notification_id, "channel": provider,
+                                       "status": "suppressed", "reason": "opted_out"})
             return "suppressed"
         request = build_request(provider, {"id": notification_id, "recipient_ref": row.get("recipient_ref") or "",
                                            "address": row.get("address") or "addr-placeholder",
