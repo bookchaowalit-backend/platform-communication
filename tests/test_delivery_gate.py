@@ -15,9 +15,9 @@ import os
 import re
 import sys
 import unittest
-from unittest import mock
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "fixtures/gates/communication-delivery.json"
