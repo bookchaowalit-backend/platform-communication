@@ -215,6 +215,41 @@ class RetryIdempotencyTests(unittest.TestCase):
         self.assertEqual(sent[0], policy.line_retry_key(row["id"]))
         self.assertEqual([s["idempotency_key"] for s in box.sends], sent)
 
+    def test_mock_provider_timeout_then_success_delivers_once(self) -> None:
+        """A mock provider that takes the message, loses its answer, then answers the repeat."""
+        accepted: dict[str, int] = {}  # what the provider delivered, by idempotency key
+        box = policy.Outbox()
+        fields = {"title": "t", "message": "m", "notification_type": "x", "recipient_ref": "r",
+                  "address": "U00000000000000000000000000000002",
+                  "dedupe_key": policy.dedupe_key("mock", "timeout-then-success")}
+        _, row = box.queue(fields)
+        self.assertEqual(box.queue(fields), ("existing", row))  # the caller's own repeat makes no second entry
+
+        def provider(key: str) -> dict:
+            if key not in accepted:
+                accepted[key] = 1
+                return {"transport_error": "timeout"}
+            return {"status": 409}  # LINE: this retry key was already accepted
+
+        outcomes = []
+        for _ in range(policy.MAX_ATTEMPTS + 2):
+            outcomes.append(box.attempt(row["id"], "line", provider(policy.line_retry_key(row["id"]))))
+        self.assertEqual(outcomes, ["uncertain", "delivered"] + ["skipped_delivered"] * policy.MAX_ATTEMPTS)
+        self.assertEqual({s["idempotency_key"] for s in box.sends}, set(accepted))
+        self.assertEqual(accepted, {policy.line_retry_key(row["id"]): 1})
+        self.assertEqual(len(box.sends), 2)
+
+    def test_mock_provider_that_always_times_out_is_retried_a_bounded_number_of_times(self) -> None:
+        box = policy.Outbox()
+        _, row = box.queue({"title": "t", "message": "m", "notification_type": "x", "recipient_ref": "r",
+                            "address": "U00000000000000000000000000000002"})
+        outcomes = [box.attempt(row["id"], "line", {"transport_error": "timeout"})
+                    for _ in range(policy.MAX_ATTEMPTS + 2)]
+        self.assertEqual(outcomes, ["uncertain"] * policy.MAX_ATTEMPTS + ["skipped_exhausted"] * 2)
+        self.assertEqual(len(box.sends), policy.MAX_ATTEMPTS)
+        self.assertEqual(len({s["idempotency_key"] for s in box.sends}), 1)
+        self.assertEqual(box.pending(), [])
+
     def test_caller_cannot_preset_outbox_state(self) -> None:
         box = policy.Outbox()
         for name in policy.OUTBOX_FIELDS:
