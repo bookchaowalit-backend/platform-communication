@@ -17,6 +17,7 @@ import sys
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "fixtures/gates/communication-delivery.json"
@@ -214,6 +215,44 @@ class RetryIdempotencyTests(unittest.TestCase):
             self.assertEqual(str(uuid.UUID(key)), key)  # LINE rejects a non-UUID retry key with 400
         self.assertEqual(sent[0], policy.line_retry_key(row["id"]))
         self.assertEqual([s["idempotency_key"] for s in box.sends], sent)
+
+    def test_mock_provider_timeout_then_success_delivers_once(self) -> None:
+        """A mock provider that takes the message, loses its answer, then answers the repeat."""
+        accepted: dict[str, int] = {}  # requests the provider got, by idempotency key; it delivers each key once
+        box = policy.Outbox()
+        fields = {"title": "t", "message": "m", "notification_type": "x", "recipient_ref": "r",
+                  "address": "U00000000000000000000000000000002",
+                  "dedupe_key": policy.dedupe_key("mock", "timeout-then-success")}
+        _, row = box.queue(fields)
+        self.assertEqual(box.queue(fields), ("existing", row))  # the caller's own repeat makes no second entry
+
+        def answer(provider: str, _response: dict) -> dict:
+            """Stands where the policy reads the provider's answer, so it runs only when a request is really sent,
+            and sees the key of that request."""
+            key = box.sends[-1]["request"]["headers"]["X-Line-Retry-Key"]
+            accepted[key] = accepted.get(key, 0) + 1
+            if accepted[key] == 1:
+                return classify(provider, {"transport_error": "timeout"})
+            return classify(provider, {"status": 409})  # LINE: this retry key was already accepted
+
+        classify = policy.classify
+        with mock.patch.object(policy, "classify", side_effect=answer) as calls:
+            outcomes = [box.attempt(row["id"], "line", {}) for _ in range(policy.MAX_ATTEMPTS + 2)]
+        self.assertEqual(outcomes, ["uncertain", "delivered"] + ["skipped_delivered"] * policy.MAX_ATTEMPTS)
+        self.assertEqual(calls.call_count, 2)  # a delivered message never reaches the provider again
+        self.assertEqual(accepted, {policy.line_retry_key(row["id"]): 2})  # one key, so one delivered message
+        self.assertEqual({s["idempotency_key"] for s in box.sends}, set(accepted))
+
+    def test_mock_provider_that_always_times_out_is_retried_a_bounded_number_of_times(self) -> None:
+        box = policy.Outbox()
+        _, row = box.queue({"title": "t", "message": "m", "notification_type": "x", "recipient_ref": "r",
+                            "address": "U00000000000000000000000000000002"})
+        outcomes = [box.attempt(row["id"], "line", {"transport_error": "timeout"})
+                    for _ in range(policy.MAX_ATTEMPTS + 2)]
+        self.assertEqual(outcomes, ["uncertain"] * policy.MAX_ATTEMPTS + ["skipped_exhausted"] * 2)
+        self.assertEqual(len(box.sends), policy.MAX_ATTEMPTS)
+        self.assertEqual(len({s["idempotency_key"] for s in box.sends}), 1)
+        self.assertEqual(box.pending(), [])
 
     def test_caller_cannot_preset_outbox_state(self) -> None:
         box = policy.Outbox()
